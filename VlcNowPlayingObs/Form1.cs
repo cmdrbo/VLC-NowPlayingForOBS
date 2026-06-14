@@ -15,6 +15,8 @@ public partial class Form1 : Form
 
     private readonly HttpClient _httpClient = new();
     private readonly System.Windows.Forms.Timer _timer = new();
+    private readonly NotifyIcon _trayIcon = new();
+    private readonly ContextMenuStrip _trayMenu = new();
 
     private TextBox txtHost = new();
     private TextBox txtPort = new();
@@ -35,6 +37,7 @@ public partial class Form1 : Form
     private Label lblFiles = new();
 
     private bool _isPolling = false;
+    private bool _isExiting = false;
 
     private string SettingsDirectory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VlcNowPlayingObs");
@@ -51,7 +54,14 @@ public partial class Form1 : Form
         _timer.Interval = GetRefreshInterval();
         _timer.Tick += async (_, _) => await PollVlcAndWriteFilesAsync();
 
-        FormClosing += (_, _) => SaveSettings();
+        Resize += Form1_Resize;
+        FormClosing += (_, _) =>
+        {
+            SaveSettings();
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayMenu.Dispose();
+        };
     }
 
     private void BuildUi()
@@ -60,65 +70,81 @@ public partial class Form1 : Form
         StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
-        ClientSize = new Size(790, 625);
+        Icon = GetApplicationIcon();
+        ClientSize = new Size(820, 690);
+        BackColor = Color.FromArgb(246, 248, 251);
+        Font = new Font("Segoe UI", 9.5F, FontStyle.Regular);
 
         Controls.Clear();
+
+        var header = new Panel
+        {
+            Location = new Point(0, 0),
+            Size = new Size(820, 92),
+            BackColor = Color.FromArgb(25, 32, 44)
+        };
+        Controls.Add(header);
 
         var title = new Label
         {
             Text = "VLC Now Playing for OBS",
-            Font = new Font(Font.FontFamily, 14, FontStyle.Bold),
+            Font = new Font("Segoe UI Semibold", 17F, FontStyle.Bold),
+            ForeColor = Color.White,
             AutoSize = true,
-            Location = new Point(20, 20)
+            Location = new Point(28, 20)
         };
+        header.Controls.Add(title);
 
-        Controls.Add(title);
+        var subtitle = new Label
+        {
+            Text = "Writes clean now-playing text and HTML files for OBS overlays.",
+            ForeColor = Color.FromArgb(198, 206, 218),
+            AutoSize = true,
+            Location = new Point(30, 54)
+        };
+        header.Controls.Add(subtitle);
 
-        AddLabel("VLC host:", 20, 70);
-        txtHost = AddTextBox("127.0.0.1", 185, 66, 520);
+        var connectionPanel = AddSectionPanel("VLC connection", 20, 112, 780, 150);
+        AddLabel(connectionPanel, "Host", 22, 44);
+        txtHost = AddTextBox(connectionPanel, "127.0.0.1", 155, 40, 255);
 
-        AddLabel("VLC port:", 20, 110);
-        txtPort = AddTextBox("8080", 185, 106, 520);
+        AddLabel(connectionPanel, "Port", 432, 44);
+        txtPort = AddTextBox(connectionPanel, "8080", 510, 40, 105);
 
-        AddLabel("VLC password:", 20, 150);
-        txtPassword = AddTextBox("obsvlc123", 185, 146, 520);
+        AddLabel(connectionPanel, "Password", 22, 92);
+        txtPassword = AddTextBox(connectionPanel, "obsvlc123", 155, 88, 255);
         txtPassword.UseSystemPasswordChar = true;
 
-        AddLabel("Output folder:", 20, 190);
+        btnTestConnection = AddButton(connectionPanel, "Test Connection", 510, 86, 160, 34, accent: true);
+        btnTestConnection.Click += async (_, _) => await TestConnectionAsync();
+
+        var outputPanel = AddSectionPanel("Output", 20, 282, 780, 172);
+        AddLabel(outputPanel, "Folder", 22, 44);
         txtOutputFolder = AddTextBox(
+            outputPanel,
             Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "VLC Now Playing OBS"),
-            185,
-            186,
+            155,
+            40,
             405
         );
 
-        btnBrowse = new Button
-        {
-            Text = "Browse",
-            Location = new Point(600, 185),
-            Size = new Size(85, 32)
-        };
+        btnBrowse = AddButton(outputPanel, "Browse", 572, 38, 84, 34);
         btnBrowse.Click += BtnBrowse_Click;
-        Controls.Add(btnBrowse);
 
-        btnOpenOutputFolder = new Button
-        {
-            Text = "Open",
-            Location = new Point(695, 185),
-            Size = new Size(65, 32)
-        };
+        btnOpenOutputFolder = AddButton(outputPanel, "Open", 666, 38, 70, 34);
         btnOpenOutputFolder.Click += BtnOpenOutputFolder_Click;
-        Controls.Add(btnOpenOutputFolder);
 
-        AddLabel("Refresh interval ms:", 20, 230);
-        txtRefreshInterval = AddTextBox("1000", 185, 226, 160);
+        AddLabel(outputPanel, "Refresh ms", 22, 92);
+        txtRefreshInterval = AddTextBox(outputPanel, "1000", 155, 88, 120);
 
-        AddLabel("When VLC stopped:", 20, 270);
+        AddLabel(outputPanel, "When stopped", 310, 92);
         cboStoppedBehavior = new ComboBox
         {
-            Location = new Point(185, 266),
-            Size = new Size(260, 27),
-            DropDownStyle = ComboBoxStyle.DropDownList
+            Location = new Point(430, 88),
+            Size = new Size(240, 27),
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = Color.White
         };
         cboStoppedBehavior.Items.AddRange(new object[]
         {
@@ -127,62 +153,46 @@ public partial class Form1 : Form
             StoppedKeepLastTrack
         });
         cboStoppedBehavior.SelectedItem = StoppedClearOutput;
-        Controls.Add(cboStoppedBehavior);
+        outputPanel.Controls.Add(cboStoppedBehavior);
 
-        AddLabel("Output format:", 20, 320);
+        var formatPanel = AddSectionPanel("Format", 20, 474, 780, 126);
+        AddLabel(formatPanel, "Template", 22, 44);
 
         txtOutputFormat = new TextBox
         {
             Text = "{artist} - {title}\r\n{album} | {time} / {length} | {playlist_position}",
-            Location = new Point(185, 315),
-            Size = new Size(575, 80),
+            Location = new Point(155, 40),
+            Size = new Size(580, 58),
             Multiline = true,
-            ScrollBars = ScrollBars.Vertical
+            ScrollBars = ScrollBars.Vertical,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.White
         };
-        Controls.Add(txtOutputFormat);
+        formatPanel.Controls.Add(txtOutputFormat);
 
         var placeholders = new Label
         {
-            Text = "Placeholders: {artist}, {title}, {title_no_ext}, {album}, {filename}, {filename_no_ext}, {state}, {time}, {length}, {remaining}, {progress}, {playlist_index}, {playlist_total}, {playlist_position}, {display_title}",
-            Location = new Point(185, 405),
-            Size = new Size(575, 50)
+            Text = "Placeholders: {artist}, {title}, {album}, {time}, {length}, {remaining}, {progress}, {playlist_position}, {display_title}",
+            Location = new Point(155, 100),
+            Size = new Size(580, 20),
+            ForeColor = Color.FromArgb(92, 101, 116)
         };
-        Controls.Add(placeholders);
+        formatPanel.Controls.Add(placeholders);
 
-        btnTestConnection = new Button
-        {
-            Text = "Test Connection",
-            Location = new Point(20, 480),
-            Size = new Size(140, 35)
-        };
-        btnTestConnection.Click += async (_, _) => await TestConnectionAsync();
-        Controls.Add(btnTestConnection);
-
-        btnStart = new Button
-        {
-            Text = "Start",
-            Location = new Point(175, 480),
-            Size = new Size(100, 35)
-        };
+        btnStart = AddButton(this, "Start", 20, 620, 108, 38, accent: true);
         btnStart.Click += BtnStart_Click;
-        Controls.Add(btnStart);
 
-        btnStop = new Button
-        {
-            Text = "Stop",
-            Location = new Point(290, 480),
-            Size = new Size(100, 35),
-            Enabled = false
-        };
+        btnStop = AddButton(this, "Stop", 142, 620, 108, 38);
+        btnStop.Enabled = false;
         btnStop.Click += BtnStop_Click;
-        Controls.Add(btnStop);
 
         lblStatus = new Label
         {
             Text = "Status: Not started",
             AutoSize = false,
-            Location = new Point(20, 540),
-            Size = new Size(740, 25)
+            Location = new Point(270, 618),
+            Size = new Size(520, 24),
+            ForeColor = Color.FromArgb(32, 42, 56)
         };
         Controls.Add(lblStatus);
 
@@ -190,36 +200,142 @@ public partial class Form1 : Form
         {
             Text = "Files: not generated yet",
             AutoSize = false,
-            Location = new Point(20, 570),
-            Size = new Size(740, 40)
+            Location = new Point(270, 642),
+            Size = new Size(520, 36),
+            ForeColor = Color.FromArgb(92, 101, 116)
         };
         Controls.Add(lblFiles);
+
+        BuildTrayIcon();
     }
 
-    private Label AddLabel(string text, int x, int y)
+    private Panel AddSectionPanel(string title, int x, int y, int width, int height)
+    {
+        var panel = new Panel
+        {
+            Location = new Point(x, y),
+            Size = new Size(width, height),
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle
+        };
+
+        var label = new Label
+        {
+            Text = title,
+            AutoSize = true,
+            Font = new Font("Segoe UI Semibold", 10.5F, FontStyle.Bold),
+            ForeColor = Color.FromArgb(32, 42, 56),
+            Location = new Point(18, 14)
+        };
+
+        panel.Controls.Add(label);
+        Controls.Add(panel);
+
+        return panel;
+    }
+
+    private Label AddLabel(Control parent, string text, int x, int y)
     {
         var label = new Label
         {
             Text = text,
             AutoSize = true,
+            ForeColor = Color.FromArgb(75, 85, 99),
             Location = new Point(x, y + 4)
         };
 
-        Controls.Add(label);
+        parent.Controls.Add(label);
         return label;
     }
 
-    private TextBox AddTextBox(string text, int x, int y, int width)
+    private TextBox AddTextBox(Control parent, string text, int x, int y, int width)
     {
         var textBox = new TextBox
         {
             Text = text,
             Location = new Point(x, y),
-            Size = new Size(width, 27)
+            Size = new Size(width, 27),
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.White
         };
 
-        Controls.Add(textBox);
+        parent.Controls.Add(textBox);
         return textBox;
+    }
+
+    private Button AddButton(Control parent, string text, int x, int y, int width, int height, bool accent = false)
+    {
+        var button = new Button
+        {
+            Text = text,
+            Location = new Point(x, y),
+            Size = new Size(width, height),
+            FlatStyle = FlatStyle.Flat,
+            BackColor = accent ? Color.FromArgb(37, 99, 235) : Color.FromArgb(236, 240, 245),
+            ForeColor = accent ? Color.White : Color.FromArgb(32, 42, 56),
+            Cursor = Cursors.Hand
+        };
+
+        button.FlatAppearance.BorderSize = 0;
+        parent.Controls.Add(button);
+
+        return button;
+    }
+
+    private void BuildTrayIcon()
+    {
+        if (_trayMenu.Items.Count == 0)
+        {
+            _trayMenu.Items.Add("Show", null, (_, _) => RestoreFromTray());
+            _trayMenu.Items.Add("Exit", null, (_, _) =>
+            {
+                _isExiting = true;
+                Close();
+            });
+        }
+
+        _trayIcon.Icon = Icon ?? SystemIcons.Application;
+        _trayIcon.Text = "VLC Now Playing for OBS";
+        _trayIcon.ContextMenuStrip = _trayMenu;
+        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+    }
+
+    private System.Drawing.Icon GetApplicationIcon()
+    {
+        try
+        {
+            return System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
+        }
+        catch
+        {
+            return SystemIcons.Application;
+        }
+    }
+
+    private void Form1_Resize(object? sender, EventArgs e)
+    {
+        if (WindowState != FormWindowState.Minimized || _isExiting)
+        {
+            return;
+        }
+
+        HideToTray();
+    }
+
+    private void HideToTray()
+    {
+        _trayIcon.Visible = true;
+        Hide();
+        ShowInTaskbar = false;
+        _trayIcon.ShowBalloonTip(1500, "VLC Now Playing for OBS", "Still running in the notification area.", ToolTipIcon.Info);
+    }
+
+    private void RestoreFromTray()
+    {
+        ShowInTaskbar = true;
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
     }
 
     private void BtnBrowse_Click(object? sender, EventArgs e)
