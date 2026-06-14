@@ -1,0 +1,22 @@
+bin/
+obj/
+.vs/
+.vscode/
+
+*.user
+*.suo
+*.rsuser
+
+publish/
+*.exe
+
+*.log
+
+# Local app settings / generated output
+settings.json
+now-playing.txt
+now-playing.html
+
+# OS
+Thumbs.db
+Desktop.ini
